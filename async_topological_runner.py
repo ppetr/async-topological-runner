@@ -14,12 +14,38 @@ async def run_tasks(
     tasks: dict[T, Iterable[T]],
     runner: Callable[[T, collections.OrderedDict[T, Any]], Awaitable[Any]],
     tg: Optional[asyncio.TaskGroup] = None) -> AsyncIterator[Tuple[T, Any]]:
-  """Runs tasks asynchronously, honouring their dependencies.
+  """
+  Executes tasks asynchronously while strictly honoring their topological dependencies.
 
-    Each task is executed using a provided `runner`.
+  This generator yields `(task, result)` tuples progressively as each task
+  completes. It utilizes `graphlib.TopologicalSorter` to traverse the Directed
+  Acyclic Graph (DAG) and schedules a task only when all its declared
+  dependencies have successfully resolved. Concurrency is managed via
+  `asyncio.TaskGroup`.
 
-    If no `TaskGroup` is provided, one is created.
-    """
+  Args:
+    tasks: A dictionary representing the task DAG. Keys are the tasks
+      themselves (of type `T`), and values are iterables of the tasks they
+      immediately depend on.
+    runner: An asynchronous callback invoked to process each task. It must accept:
+      - The current `task` to execute.
+      - An `OrderedDict` mapping the task's resolved dependencies to their
+        computed results.
+    tg: An optional pre-existing `asyncio.TaskGroup`. If omitted, a new
+      `TaskGroup` is instantiated and managed within the lifecycle of this
+      generator.
+
+  Yields:
+    A tuple containing the completed task and its corresponding result returned
+    by `runner`.
+
+  Raises:
+    graphlib.CycleError: If the provided `tasks` dependency graph contains
+      circular references.
+    ExceptionGroup: If any task execution fails. The underlying `TaskGroup`
+      will proactively cancel all other running tasks, and the generator will
+      terminate, raising the grouped exceptions.
+  """
   ts = TopologicalSorter(tasks)
   results: dict[T, Any] = {}
   progress = asyncio.Queue()
@@ -53,12 +79,25 @@ async def run_tasks_complete(
     tasks: dict[T, Iterable[T]],
     runner: Callable[[T, collections.OrderedDict[T, Any]], Awaitable[Any]],
     tg: Optional[asyncio.TaskGroup] = None) -> dict[T, Any]:
-  """Runs tasks asynchronously, honouring their dependencies.
-   
-  See `run_tasks` for details.
+  """
+  Executes a DAG of tasks asynchronously and collects all results into a single
+  dictionary.
+
+  This is a convenience wrapper around `run_tasks` that consumes the entire
+  asynchronous iterator before returning. It guarantees that if the function
+  returns successfully, every task in the graph has been evaluated.
+
+  Args:
+    tasks: A dictionary mapping tasks to an iterable of their direct dependencies.
+    runner: An asynchronous callable responsible for executing individual tasks.
+    tg: An optional `asyncio.TaskGroup` for managing concurrent execution.
 
   Returns:
-    Collected all results from `run_tasks` as a dictionary.
+    A dictionary mapping each task to its computed result.
+
+  Raises:
+    graphlib.CycleError: If the `tasks` graph contains a cycle.
+    ExceptionGroup: If execution is aborted due to a failure in one or more tasks.
   """
   results: collections.OrderedDict[T, Any] = {}
   async for key, result in run_tasks(tasks, runner, tg):
