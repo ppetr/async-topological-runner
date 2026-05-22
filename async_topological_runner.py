@@ -15,19 +15,22 @@
 import asyncio
 import collections
 import contextlib
+import enum
 import inspect
 from graphlib import CycleError, TopologicalSorter
 from typing import Any, AsyncIterator, AsyncGenerator, Awaitable, Callable, Coroutine, Iterable, Optional, TypeVar, Tuple
 
+R = TypeVar("R")
 T = TypeVar("T")
 
-_NO_RESULT_SENTINEL = object()
+class _NoResultSentinel(enum.Enum):
+  _SENTINEL = 0
 
 
 async def run_tasks(
     tasks: dict[T, Iterable[T]],
-    runner: Callable[[T, collections.OrderedDict[T, Any]], Awaitable[Any]],
-    tg: Optional[asyncio.TaskGroup] = None) -> AsyncIterator[Tuple[T, Any]]:
+    runner: Callable[[T, collections.OrderedDict[T, R]], Awaitable[R]],
+    tg: Optional[asyncio.TaskGroup] = None) -> AsyncIterator[Tuple[T, R]]:
   """
   Executes tasks asynchronously while strictly honoring their topological dependencies.
 
@@ -61,8 +64,8 @@ async def run_tasks(
       terminate, raising the grouped exceptions.
   """
   ts = TopologicalSorter(tasks)
-  results: dict[T, Any] = {}
-  progress = asyncio.Queue()
+  results: dict[T, R] = {}
+  progress: asyncio.Queue[T] = asyncio.Queue()
 
   async def spawn(task: T):
     try:
@@ -82,8 +85,8 @@ async def run_tasks(
           tg.create_task(spawn(task))
       else:
         finished = await progress.get()
-        result = results.get(finished, _NO_RESULT_SENTINEL)
-        if result is _NO_RESULT_SENTINEL:
+        result = results.get(finished, _NoResultSentinel._SENTINEL)
+        if result is _NoResultSentinel._SENTINEL:
           break  # An exception occurred.
         ts.done(finished)
         yield finished, result
@@ -91,8 +94,8 @@ async def run_tasks(
 
 async def run_tasks_complete(
     tasks: dict[T, Iterable[T]],
-    runner: Callable[[T, collections.OrderedDict[T, Any]], Awaitable[Any]],
-    tg: Optional[asyncio.TaskGroup] = None) -> dict[T, Any]:
+    runner: Callable[[T, collections.OrderedDict[T, R]], Awaitable[R]],
+    tg: Optional[asyncio.TaskGroup] = None) -> dict[T, R]:
   """
   Executes a DAG of tasks asynchronously and collects all results into a single
   dictionary.
@@ -113,7 +116,7 @@ async def run_tasks_complete(
     graphlib.CycleError: If the `tasks` graph contains a cycle.
     ExceptionGroup: If execution is aborted due to a failure in one or more tasks.
   """
-  results: collections.OrderedDict[T, Any] = {}
+  results: collections.OrderedDict[T, R] = collections.OrderedDict()
   async for key, result in run_tasks(tasks, runner, tg):
     results[key] = result
   return results
